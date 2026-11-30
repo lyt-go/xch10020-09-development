@@ -35,6 +35,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 健康检查：`curl http://127.0.0.1:8000/api/health`
 
+测线覆盖回执的回归检查：`cd backend && .venv/bin/python check_coverage.py`
+
 ### 前端
 
 ```bash
@@ -69,9 +71,28 @@ npm run dev
 | 仪器标定 | `equipment_calib` | 标定记录 | 仪器名称、仪器编号、标定日期 |
 | 数据归档 | `data_archive` | 归档档案 | 归档对象、归档类型、数据量 |
 
+## 测线覆盖回执
+
+物探原始数据缺段时，按区段补传并生成测线覆盖回执，剖面编绘提交时复用同一份回执
+核对实际用到的测线路段。
+
+- `GET /api/coverage/{测线编号}`：整条测线的可用区间、待补区段、未处理区段、缺段、
+  连续覆盖长度和覆盖率。
+- `GET /api/coverage/{测线编号}/section?start=30&end=80`：裁到剖面实际范围的回执。
+- 物探记录上的动作：`补传区段`（可带 `补传区段`、`原始数据`、`补传结果`）、
+  `重试补传`、`处理补传`；动作回执里带 `receipt`、`missing`。
+- 补传请求号由“测线 + 补传区段”生成，也可以用请求的 `请求号` 指定；原请求重发命中
+  同一个请求号，回执编号不变，不会多记区段。
+- 只有处理完成的区段计入可用区间；已收到未处理完的补段仍是缺段；完全无原始数据的
+  区段保持待补；仪器实测读数为 0 是有效数据，不参与缺段判定。
+- 剖面记录关联测线后，`提交剖面` 会按测线**当前实际处理结果**核对剖面范围，缺段时
+  返回 `ok=false`、`missing` 和带 `继续补传` 请求的回执，记录状态不变。
+- 重叠区段按并集计算，连续覆盖长度不超过测线长度。
+
 ## 约定
 
 - 全部模块共享`frontend/src/views/WorkbenchView.vue|tsx`和一套资源路由。
 - 各模块的校验和状态流转位于对应的服务文件中。
-- 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
+- 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回
+  `{ ok, message, entry, receipt, missing }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。

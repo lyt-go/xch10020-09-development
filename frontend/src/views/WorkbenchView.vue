@@ -47,7 +47,7 @@
       </thead>
       <tbody>
         <tr v-for="row in rows" :key="String(row.id)" :data-testid="`row-${row.id}`" :data-status="String(row.status)">
-          <td v-for="column in meta.fields" :key="column">{{ row[column] ?? '—' }}</td>
+          <td v-for="column in meta.fields" :key="column">{{ cellValue(row, column) }}</td>
           <td>{{ row.status }}</td>
           <td class="row-actions">
             <button
@@ -60,6 +60,16 @@
             >
               {{ action }}
             </button>
+            <button
+              v-for="followUp in followUpsFor(row)"
+              :key="followUp.action"
+              class="link"
+              type="button"
+              :data-testid="`followup-${row.id}-${followUp.action}`"
+              @click="runFollowUp(row, followUp)"
+            >
+              {{ followUp.label }}
+            </button>
           </td>
         </tr>
         <tr v-if="!rows.length">
@@ -69,6 +79,32 @@
         </tr>
       </tbody>
     </table></div>
+
+    <section v-if="receipt" class="receipt" data-testid="receipt">
+      <header class="receipt-head">
+        <strong>{{ receiptTitle }}</strong>
+        <button class="link" type="button" data-testid="receipt-close" @click="receipt = null">关闭回执</button>
+      </header>
+      <dl class="receipt-grid">
+        <template v-for="item in receiptItems" :key="item.label">
+          <dt>{{ item.label }}</dt>
+          <dd>{{ item.value }}</dd>
+        </template>
+      </dl>
+      <p v-if="receiptMessage" class="receipt-message">{{ receiptMessage }}</p>
+      <div v-if="receiptFollowUps.length" class="page-actions">
+        <button
+          v-for="followUp in receiptFollowUps"
+          :key="followUp.action"
+          class="btn primary"
+          type="button"
+          :data-testid="`receipt-followup-${followUp.action}`"
+          @click="runReceiptFollowUp(followUp)"
+        >
+          {{ followUp.label }}
+        </button>
+      </div>
+    </section>
 
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
@@ -103,7 +139,9 @@ import {
   moduleMeta,
   runAction as applyAction,
 } from '@/api/backend-service'
-import type { EntryRow } from '@/data/types'
+import type { CoverageReceipt, EntryRow, SupplementReceipt } from '@/data/types'
+
+type FollowUp = { label: string; action: string; source: '继续补传' | '重试请求' }
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
@@ -115,6 +153,8 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const receipt = ref<CoverageReceipt | SupplementReceipt | null>(null)
+const receiptMessage = ref('')
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -129,6 +169,80 @@ const statusSummary = computed(() =>
     count: rows.value.filter((row) => String(row.status) === status).length,
   })),
 )
+
+const RECEIPT_FIELDS: [string, string][] = [
+  ['补传回执编号', '补传回执'],
+  ['请求号', '请求号'],
+  ['回执编号', '测线回执'],
+  ['测线编号', '测线'],
+  ['状态', '状态'],
+  ['可用区间说明', '可用区间'],
+  ['待补区段说明', '待补区段'],
+  ['未处理区段说明', '已收到待处理'],
+  ['缺段说明', '缺段'],
+  ['连续覆盖长度', '连续覆盖'],
+  ['覆盖率', '覆盖率'],
+  ['剖面区间说明', '剖面范围'],
+  ['剖面缺段说明', '剖面缺段'],
+  ['剖面可用区间说明', '剖面可用区间'],
+]
+
+const receiptTitle = computed(() => {
+  if (!receipt.value) return ''
+  const slot = receipt.value as Partial<SupplementReceipt>
+  if (slot.补传回执编号) return `补传回执 ${slot.补传回执编号}`
+  const base = receipt.value as CoverageReceipt
+  return `${base.回执编号} ${base.测线编号} 测线覆盖回执`
+})
+
+const receiptItems = computed(() => {
+  if (!receipt.value) return []
+  const data = receipt.value as unknown as Record<string, unknown>
+  return RECEIPT_FIELDS.flatMap(([key, label]) => {
+    const value = data[key]
+    if (value === undefined || value === null || value === '') return []
+    if (key === '覆盖率' && typeof value === 'number') return [{ label, value: `${value}%` }]
+    if (key === '连续覆盖长度' && typeof value === 'number') return [{ label, value: `${value} 米` }]
+    return [{ label, value: String(value) }]
+  })
+})
+
+const receiptFollowUps = computed<FollowUp[]>(() => {
+  if (!receipt.value) return []
+  const data = receipt.value as unknown as Record<string, unknown>
+  const items: FollowUp[] = []
+  if (data.重试请求) items.push({ label: '用原请求重试', action: '重试补传', source: '重试请求' })
+  if (data.继续补传) items.push({ label: '继续补传缺段', action: '补传区段', source: '继续补传' })
+  return items
+})
+
+function cellValue(row: EntryRow, column: string): string {
+  const value = row[column]
+  if (value === undefined || value === null || value === '') return '—'
+  if (Array.isArray(value)) return value.map((item) => String(item)).join('、')
+  if (typeof value === 'object') return JSON.stringify(value)
+  return String(value)
+}
+
+function followUpsFor(row: EntryRow): FollowUp[] {
+  if (!meta.followUps?.length) return []
+  const data = row as unknown as Record<string, unknown>
+  const receiptData = (data.回执 ?? data.补传回执 ?? data.测线覆盖回执) as Record<string, unknown> | undefined
+  return meta.followUps.filter((item) => {
+    if (item.source === '继续补传') return Boolean(data.缺段 ?? receiptData?.继续补传)
+    return Boolean(receiptData?.重试请求)
+  })
+}
+
+function followUpValues(row: EntryRow, followUp: FollowUp): Record<string, unknown> {
+  const data = row as unknown as Record<string, unknown>
+  const receiptData = (data.补传回执 ?? data.回执 ?? data.测线覆盖回执) as Record<string, unknown> | undefined
+  const payload = receiptData?.[followUp.source] as Record<string, unknown> | undefined
+  if (!payload) return {}
+  const values: Record<string, unknown> = { ...payload }
+  delete values.动作
+  return values
+}
 
 function resetFilters() {
   filters.value = {}
@@ -157,6 +271,10 @@ async function submitCreate() {
     const result = await createEntry(meta.key, createValues.value)
     if (!result.ok) throw new Error(result.message)
     showCreate.value = false
+    if (result.receipt) {
+      receipt.value = result.receipt
+      receiptMessage.value = result.message
+    }
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '登记失败'
@@ -168,7 +286,75 @@ async function submitCreate() {
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
+    const values = await actionValues(action, row)
+    const result = await applyAction(meta.key, Number(row.id), action, values)
+    if (result.receipt) {
+      receipt.value = result.receipt
+      receiptMessage.value = result.message
+    }
+    if (!result.ok) throw new Error(result.message)
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+/** 补传动作需要区段范围；能登记就先登记，登记被拒时直接在回执里说明原因。 */
+async function actionValues(action: string, row: EntryRow): Promise<Record<string, unknown>> {
+  if (!action.startsWith('补传')) return {}
+  const line = String((row as unknown as Record<string, unknown>).关联测线 ?? row.测线编号 ?? '')
+  const answer = window.prompt(
+    `输入测线 ${line} 本次补传的区段（如 40 至 60 米）`,
+  )
+  if (answer === null) throw new Error('已取消补传')
+  if (!answer.trim()) throw new Error('补传区段不能为空')
+  return {
+    测线编号: line,
+    补传区段: answer.trim(),
+    补传结果: '已收到待处理',
+    原始数据: `补传数据 ${answer.trim()}`,
+  }
+}
+
+async function runFollowUp(row: EntryRow, followUp: FollowUp) {
+  errorMessage.value = ''
+  try {
+    const result = await applyAction(
+      meta.key,
+      Number(row.id),
+      followUp.action,
+      followUpValues(row, followUp),
+    )
+    if (result.receipt) {
+      receipt.value = result.receipt
+      receiptMessage.value = result.message
+    }
+    if (!result.ok) throw new Error(result.message)
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+async function runReceiptFollowUp(followUp: FollowUp) {
+  if (!receipt.value) return
+  errorMessage.value = ''
+  const data = receipt.value as unknown as Record<string, unknown>
+  const payload = { ...(data[followUp.source] as Record<string, unknown> | undefined) } as Record<string, unknown>
+  delete payload.动作
+  const line = String(payload.测线编号 ?? (receipt.value as CoverageReceipt).测线编号 ?? '')
+  const target = rows.value.find((row) => {
+    const rowLine = String((row as unknown as Record<string, unknown>).关联测线 ?? row.测线编号 ?? '')
+    return rowLine === line
+  })
+  if (!target) {
+    errorMessage.value = `未找到测线 ${line} 的物探记录，无法继续补传`
+    return
+  }
+  try {
+    const result = await applyAction(meta.key, Number(target.id), followUp.action, payload)
+    if (result.receipt) receipt.value = result.receipt
+    receiptMessage.value = result.message
     if (!result.ok) throw new Error(result.message)
     await reload()
   } catch (error) {

@@ -88,11 +88,34 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
     entry, missing = service.create_entry(payload.values)
     if missing:
         return ActionResult(ok=False, message=f"缺少必填字段：{'、'.join(missing)}")
-    return ActionResult(ok=True, message=f"{service.ENTITY}已登记", entry=entry)
+    return ActionResult(
+        ok=True,
+        message=f"{service.ENTITY}已登记",
+        entry=entry,
+        receipt=_receipt_of(entry),
+    )
+
+
+def _receipt_of(entry: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not entry:
+        return None
+    for key in ("回执", "补传回执", "测线覆盖回执", "覆盖回执"):
+        value = entry.get(key)
+        if isinstance(value, dict):
+            return value
+    return None
 
 
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
-    return ActionResult(ok=entry is not None, message=message, entry=entry)
+    entry, message, extra = service.run_action(
+        entry_id, payload.action.strip(), payload.values)
+    receipt = extra.get("receipt") or extra.get("回执") or _receipt_of(entry)
+    return ActionResult(
+        ok=bool(extra.get("ok", entry is not None)),
+        message=message,
+        entry=entry,
+        receipt=receipt,
+        missing=extra.get("missing") or [],
+    )
